@@ -21,7 +21,7 @@
 //! }
 //! ```
 
-mod ast;
+pub mod ast;
 mod date;
 mod error;
 mod eval;
@@ -633,6 +633,91 @@ pub fn evaluate_preview_with_interrupt(
 	result
 }
 
+/// Parse an input string into an expression that can be inspected
+/// or evaluated later.
+///
+/// This performs lexing and parsing with the same logic used by
+/// [`evaluate`], including automatic balancing of parentheses.
+///
+/// # Errors
+/// Returns an error if the input cannot be parsed.
+pub fn parse(input: &str, context: &mut Context) -> Result<ast::Expr, String> {
+	parse_with_interrupt(input, context, &interrupt::Never)
+}
+
+/// Parse an input string into an expression, with support for
+/// interruption.
+///
+/// # Errors
+/// Returns an error if the input cannot be parsed.
+pub fn parse_with_interrupt(
+	input: &str,
+	context: &mut Context,
+	int: &impl Interrupt,
+) -> Result<ast::Expr, String> {
+	eval::parse_input(input, context, int).map_err(|e| e.to_string())
+}
+
+/// Evaluate an already-parsed expression.
+///
+/// This is useful when you want to parse an expression once and then
+/// inspect it (e.g. with [`ast::Expr::contains_computation`]) before
+/// evaluating.
+///
+/// # Errors
+/// Returns an error if evaluation fails.
+pub fn evaluate_expr(expr: ast::Expr, context: &mut Context) -> Result<FendResult, String> {
+	evaluate_expr_with_interrupt(expr, context, &interrupt::Never)
+}
+
+/// Evaluate an already-parsed expression, with support for
+/// interruption.
+///
+/// # Errors
+/// Returns an error if evaluation fails.
+pub fn evaluate_expr_with_interrupt(
+	expr: ast::Expr,
+	context: &mut Context,
+	int: &impl Interrupt,
+) -> Result<FendResult, String> {
+	let attrs = Attrs::default();
+	let mut spans = vec![];
+	let value = match ast::evaluate(expr, None, attrs, &mut spans, context, int) {
+		Ok(value) => value,
+		Err(e) => {
+			let mut error: &dyn Error = &e;
+			let mut s = error.to_string();
+			while let Some(inner) = error.source() {
+				write!(&mut s, ": {inner}").unwrap();
+				error = inner;
+			}
+			return Err(s);
+		}
+	};
+	context.variables.insert("_".to_string(), value.clone());
+	context.variables.insert("ans".to_string(), value.clone());
+	if context.echo_result {
+		if let Err(e) = value.format(0, &mut spans, attrs, false, context, int) {
+			let mut error: &dyn Error = &e;
+			let mut s = error.to_string();
+			while let Some(inner) = error.source() {
+				write!(&mut s, ": {inner}").unwrap();
+				error = inner;
+			}
+			return Err(s);
+		}
+	}
+	let mut plain_result = String::new();
+	for s in &spans {
+		plain_result.push_str(&s.string);
+	}
+	Ok(FendResult {
+		plain_result,
+		span_result: spans,
+		attrs,
+	})
+}
+
 #[derive(Debug)]
 pub struct Completion {
 	display: String,
@@ -757,19 +842,76 @@ pub fn get_version() -> String {
 	get_version_as_str().to_string()
 }
 
-/// Used by unit and integration tests
+/// Checks whether the given input expression contains computation
+/// that should be shown to the user.
+///
+/// Returns:
+/// - `Some(true)` if computation should be shown (e.g., "1 + 2")
+/// - `Some(false)` if no computation is involved (e.g., "42", "hello")
+/// - `None` if parsing failed (e.g., incomplete input)
+///
+/// # Example
+///
+/// ```
+/// use fend_core::Context;
+///
+/// let mut ctx = Context::new();
+/// assert_eq!(fend_core::contains_computation("1 + 2", &mut ctx), Some(true));
+/// assert_eq!(fend_core::contains_computation("42", &mut ctx), Some(false));
+/// assert_eq!(fend_core::contains_computation("1kmh", &mut ctx), Some(true));
+/// ```
+#[must_use]
+pub fn contains_computation(input: &str, context: &mut Context) -> Option<bool> {
+	contains_computation_with_interrupt(input, context, &interrupt::Never)
+}
+
+/// Checks whether the given input expression contains computation,
+/// with support for interruption.
+#[must_use]
+pub fn contains_computation_with_interrupt(
+	input: &str,
+	context: &mut Context,
+	int: &impl Interrupt,
+) -> Option<bool> {
+	let parsed = parse_with_interrupt(input, context, int).ok()?;
+	Some(parsed.contains_computation())
+}
+
+#[cfg(test)]
+mod computation_detection_tests {
+	use super::*;
+
+	#[test]
+	fn test_simple_literals() {
+		let mut ctx = Context::new();
+		assert_eq!(contains_computation("1", &mut ctx), Some(false));
+		assert_eq!(contains_computation("3.14", &mut ctx), Some(false));
+		assert_eq!(contains_computation("hello", &mut ctx), Some(false));
+	}
+
+	#[test]
+	fn test_computation_cases() {
+		let mut ctx = Context::new();
+		assert_eq!(contains_computation("1 + 2", &mut ctx), Some(true));
+		assert_eq!(contains_computation("1kmh", &mut ctx), Some(true));
+		assert_eq!(contains_computation("5 km to mi", &mut ctx), Some(true));
+		assert_eq!(contains_computation("sin(pi/2)", &mut ctx), Some(true));
+		assert_eq!(contains_computation("10!", &mut ctx), Some(true));
+	}
+
+	#[test]
+	fn test_1kmh_edge_case() {
+		let mut ctx = Context::new();
+		assert_eq!(contains_computation("1kmh", &mut ctx), Some(true));
+		let result = crate::evaluate("1kmh", &mut ctx).unwrap();
+		assert_eq!(result.get_main_result(), "1 kmh");
+	}
+}
+
 #[doc(hidden)]
 pub mod test_utils {
 	use crate::ExchangeRateFnV2;
 
-	/// A simple currency handler used in unit and integration tests. Not intended
-	/// to be used outside of `fend_core`.
-	///
-	/// # Panics
-	/// Panics on unknown currencies
-	///
-	/// # Errors
-	/// Panics on error, so it never needs to return Err(_)
 	#[doc(hidden)]
 	pub struct DummyCurrencyHandler;
 

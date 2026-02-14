@@ -4,14 +4,11 @@ use crate::{
 	Span, ast, error::Interrupt, lexer, parser, result::FResult, scope::Scope, value::Value,
 };
 
-pub(crate) fn evaluate_to_value<I: Interrupt>(
+pub(crate) fn parse_input<I: Interrupt>(
 	input: &str,
-	scope: Option<Arc<Scope>>,
-	attrs: Attrs,
-	spans: &mut Vec<Span>,
 	context: &mut crate::Context,
 	int: &I,
-) -> FResult<Value> {
+) -> FResult<ast::Expr> {
 	let lex = lexer::lex(input, context, int);
 	let mut tokens = vec![];
 	let mut missing_open_parens: i32 = 0;
@@ -25,7 +22,18 @@ pub(crate) fn evaluate_to_value<I: Interrupt>(
 	for _ in 0..missing_open_parens {
 		tokens.insert(0, lexer::Token::Symbol(lexer::Symbol::OpenParens));
 	}
-	let parsed = parser::parse_tokens(&tokens)?;
+	Ok(parser::parse_tokens(&tokens)?)
+}
+
+pub(crate) fn evaluate_to_value<I: Interrupt>(
+	input: &str,
+	scope: Option<Arc<Scope>>,
+	attrs: Attrs,
+	spans: &mut Vec<Span>,
+	context: &mut crate::Context,
+	int: &I,
+) -> FResult<Value> {
+	let parsed = parse_input(input, context, int)?;
 	let result = ast::evaluate(parsed, scope, attrs, spans, context, int)?;
 	Ok(result)
 }

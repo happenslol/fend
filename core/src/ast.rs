@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::{borrow, cmp, fmt, io};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BitwiseBop {
+pub enum BitwiseBop {
 	And,
 	Or,
 	Xor,
@@ -22,7 +22,7 @@ pub(crate) enum BitwiseBop {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Bop {
+pub enum Bop {
 	Plus,
 	ImplicitPlus,
 	Minus,
@@ -104,8 +104,9 @@ impl fmt::Display for Bop {
 	}
 }
 
+#[allow(private_interfaces)]
 #[derive(Clone, Debug)]
-pub(crate) enum Expr {
+pub enum Expr {
 	Literal(Value),
 	Ident(Ident),
 	Parens(Box<Self>),
@@ -369,6 +370,28 @@ impl Expr {
 				b.format(attrs, ctx, int)?
 			),
 		})
+	}
+
+	#[must_use]
+	pub fn contains_computation(&self) -> bool {
+		match self {
+			Self::Literal(_) | Self::Ident(_) => false,
+			Self::Parens(inner) => inner.contains_computation(),
+			Self::Statements(a, b) => a.contains_computation() || b.contains_computation(),
+			Self::UnaryMinus(_)
+			| Self::UnaryPlus(_)
+			| Self::UnaryDiv(_)
+			| Self::Factorial(_)
+			| Self::Bop(_, _, _)
+			| Self::Apply(_, _)
+			| Self::ApplyFunctionCall(_, _)
+			| Self::ApplyMul(_, _)
+			| Self::As(_, _)
+			| Self::Fn(_, _)
+			| Self::Of(_, _)
+			| Self::Assign(_, _)
+			| Self::Equality(_, _, _) => true,
+		}
 	}
 }
 
